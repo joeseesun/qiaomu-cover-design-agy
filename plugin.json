@@ -1,0 +1,27 @@
+{
+  "name": "qiaomu-cover-design",
+  "displayName": "乔木封面设计",
+  "version": "0.1.0",
+  "description": "乔木封面设计 Antigravity 插件：46 套封面模板、12 平台比例预设、34 套字体与自由画布工作室。Qiaomu Cover Design for Antigravity.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开乔木封面设计面板，用小红书 3:4 比例制作一张知识干货封面",
+    "列出适合 YouTube 16:9 和公众号 2.35:1 头图的封面模板预设与避让区域",
+    "基于我的标题和副标题创建一张“热梗卡”或“窗口教程”风格封面，并导出 PNG"
+  ],
+  "author": {
+    "name": "向阳乔木 (Joe)",
+    "url": "https://github.com/joeseesun"
+  },
+  "homepage": "https://github.com/joeseesun/qiaomu-cover-design-agy",
+  "repository": "https://github.com/joeseesun/qiaomu-cover-design-agy",
+  "license": "MIT",
+  "keywords": [
+    "antigravity-plugin",
+    "mcp-app",
+    "cover-design",
+    "canvas-studio",
+    "xiaohongshu",
+    "qiaomu"
+  ]
+}

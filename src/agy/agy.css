@@ -1,0 +1,76 @@
+/* Antigravity MCP App host theme mapping + export action toast styling. */
+html, body, #app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--color-background-primary, #ffffff);
+  color: var(--color-text-primary, #1f1f1f);
+  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+}
+
+.qcover-dsh-surface {
+  --text-normal: var(--color-text-primary, #262626);
+  --text-muted: var(--color-text-secondary, #6b7280);
+  --text-faint: var(--color-text-tertiary, #9ca3af);
+  --text-success: var(--color-text-success, #16865a);
+  --text-warning: var(--color-text-warning, #b7791f);
+  --text-error: var(--color-text-danger, #c33);
+  --background-primary: var(--color-background-primary, #ffffff);
+  --background-secondary: var(--color-background-secondary, #f6f6f6);
+  --background-modifier-border: var(--color-border-primary, #e4e4e4);
+  --background-modifier-hover: var(--color-background-tertiary, #f0f0f0);
+  --interactive-accent: var(--color-accent-primary, var(--color-text-primary, #262626));
+  --text-on-accent: var(--color-text-inverse, #ffffff);
+  --font-interface: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  --font-monospace: var(--font-mono, ui-monospace, monospace);
+}
+
+html[data-theme="dark"] .qcover-dsh-surface,
+.theme-dark .qcover-dsh-surface {
+  --text-normal: var(--color-text-primary, #ececec);
+  --text-muted: var(--color-text-secondary, #a3a3a3);
+  --text-faint: var(--color-text-tertiary, #737373);
+  --background-primary: var(--color-background-primary, #161616);
+  --background-secondary: var(--color-background-secondary, #202020);
+  --background-modifier-border: var(--color-border-primary, #2e2e2e);
+  --background-modifier-hover: var(--color-background-tertiary, #292929);
+  --text-on-accent: var(--color-text-inverse, #161616);
+}
+
+.qcover-agy-export-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qcover-agy-export-path {
+  font-size: 12px;
+  opacity: 0.85;
+  word-break: break-all;
+}
+
+.qcover-agy-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qcover-agy-export-btn {
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.qcover-agy-export-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.qcover-dsh-toast:has(.qcover-agy-export-notice) {
+  bottom: 84px;
+  z-index: 1201;
+}
