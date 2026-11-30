@@ -70,7 +70,10 @@ test('bundled MCP stdio server handles initialize, tools, presets, CSP, preview 
     assert.ok(csp.resourceDomains.includes('https://images.unsplash.com'));
 
     const readRes = await client.request('resources/read', { uri: 'ui://qiaomu-cover-design/app.html' });
-    assert.ok(readRes.contents[0].text.includes('<!doctype html>'));
+    const appHtml = readRes.contents[0].text;
+    assert.ok(appHtml.includes('<!doctype html>'));
+    assert.ok(appHtml.includes('qcover-dsh-host qcover-dsh-surface'), 'app.html must mount inside qcover-dsh-host qcover-dsh-surface');
+    assert.ok(appHtml.includes('--text-normal:var(--color-text-primary'), 'app.html must bridge --text-normal from --color-text-primary');
 
     const presetsRes = await client.request('tools/call', {
       name: 'cover_list_presets',
