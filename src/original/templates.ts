@@ -1015,12 +1015,14 @@ const STUDIO: Template[] = [
       const top = h - m * 1.1 - subH - th; const off = Math.max(4, 7 * u); const mul = { globalCompositeOperation: 'multiply' };
       const title = textbox(i.title, x0, top, tw, { qcRole: 'title', fontSize: size, fill: p.ink, fontWeight: 'bold', lineHeight: 1.02, charSpacing: -18 }); title.set(mul);
       const echo = echoOf(title, i.title, x0 + off, top + off * 0.6, tw, { fontSize: size, fill: p.accent, fontWeight: 'bold', lineHeight: 1.02, charSpacing: -18, opacity: 0.9 }); echo.set(mul);
-      const blueTop = cy - R * 0.2;
-      const blueSize = side ? R * 1.05 : Math.max(R * 0.45, Math.min(R * 1.05, top - m * 0.2 - blueTop));
+      const dotR = side ? R : Math.min(R, Math.max(R * 0.65, (top - m * 0.15) * 0.52));
+      const dotCy = side ? cy : Math.min(cy, top - dotR - m * 0.1);
+      const blueTop = dotCy - dotR * 0.2;
+      const blueSize = side ? R * 1.05 : Math.max(dotR * 0.45, Math.min(dotR * 1.05, top - m * 0.15 - blueTop));
       return { background: solid(p.bg), objects: keep<FabricObject>(
-        dot(cx, cy, R, p.accent, { opacity: 0.92, ...mul }), rect(cx - R * 1.3, blueTop, R * 1.05, blueSize, p.ink, { opacity: 0.82, ...mul }),
+        dot(cx, dotCy, dotR, p.accent, { opacity: 0.92, ...mul }), rect(cx - dotR * 1.3, blueTop, dotR * 1.05, blueSize, p.ink, { opacity: 0.82, ...mul }),
         // Font fallback changes the title height. Keep the blue halftone dots above the blue headline.
-        ...dotGrid(cx + R * 0.1, cy + R * 0.25, 9, 7, R * 0.16, R * 0.035, p.ink, 0.55).filter(mark => side || mark.top + mark.getScaledHeight() <= top - m * 0.2),
+        ...dotGrid(cx + dotR * 0.1, dotCy + dotR * 0.25, 9, 7, dotR * 0.16, dotR * 0.035, p.ink, 0.55).filter(mark => side || mark.top + mark.getScaledHeight() <= top - m * 0.2),
         grain(w, h, 0.14, 97),
         meta(`RISO · NO.${digits(i, false)}`, x0, m * 0.9, w * 0.5, Math.max(15, 19 * u), p.ink, { opacity: 0.85 }),
         ...badge(i.badge, x0, m * 0.9 + Math.max(15, 19 * u) * 2.2, p, Math.max(18, 24 * u)),
