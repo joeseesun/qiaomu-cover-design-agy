@@ -49,16 +49,15 @@ const HOST_METHODS = [
 ];
 
 function applyThemeContext(ctx) {
-  if (!ctx) return;
-  if (ctx.theme) {
-    applyDocumentTheme(ctx.theme);
-    const dark = ctx.theme === 'dark';
-    document.documentElement.classList.toggle('theme-dark', dark);
-    document.documentElement.classList.toggle('theme-light', !dark);
-    document.body.classList.toggle('theme-dark', dark);
-    document.body.classList.toggle('theme-light', !dark);
-  }
-  if (ctx.styles?.variables) {
+  const theme = ctx?.theme === 'dark' ? 'dark' : 'light';
+  applyDocumentTheme(theme);
+  const dark = theme === 'dark';
+  document.documentElement.setAttribute('data-theme', theme);
+  document.documentElement.classList.toggle('theme-dark', dark);
+  document.documentElement.classList.toggle('theme-light', !dark);
+  document.body.classList.toggle('theme-dark', dark);
+  document.body.classList.toggle('theme-light', !dark);
+  if (ctx?.styles?.variables) {
     applyHostStyleVariables(ctx.styles.variables);
   }
 }
@@ -205,7 +204,7 @@ function AgyRoot() {
       .then(() => {
         if (!alive) return;
         const ctx = mcpApp.getHostContext();
-        applyThemeContext(ctx);
+        applyThemeContext(ctx || { theme: 'light' });
         currentLang = detectHostLanguage(ctx);
         setState({
           ready: true,
@@ -228,22 +227,29 @@ function AgyRoot() {
     };
   }, []);
 
+  let body;
   if (state.error) {
-    return <p role="alert" className="qcover-dsh-error">{state.error}</p>;
-  }
-  if (!state.ready) {
-    return (
-      <div className="qcover-dsh-host" style={{ padding: 20, fontSize: 13 }}>
+    body = <p role="alert" className="qcover-dsh-error">{state.error}</p>;
+  } else if (!state.ready) {
+    body = (
+      <div className="qcover-dsh-error" style={{ color: 'var(--text-muted)' }}>
         Loading Qiaomu Cover Design…
       </div>
     );
+  } else {
+    body = (
+      <App
+        api={state.api}
+        language={state.hostLanguage}
+        runtime={runtimeRef.current}
+      />
+    );
   }
+
   return (
-    <App
-      api={state.api}
-      language={state.hostLanguage}
-      runtime={runtimeRef.current}
-    />
+    <div className="qcover-dsh-host qcover-dsh-surface" data-plugin="qiaomu-cover-design-agy">
+      {body}
+    </div>
   );
 }
 

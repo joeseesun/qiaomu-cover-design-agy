@@ -1,14 +1,5 @@
 /* Antigravity MCP App host theme mapping + export action toast styling. */
-html, body, #app {
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  background: var(--color-background-primary, #ffffff);
-  color: var(--color-text-primary, #1f1f1f);
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-}
-
+:root,
 .qcover-dsh-surface {
   --text-normal: var(--color-text-primary, #262626);
   --text-muted: var(--color-text-secondary, #6b7280);
@@ -21,21 +12,60 @@ html, body, #app {
   --background-modifier-border: var(--color-border-primary, #e4e4e4);
   --background-modifier-hover: var(--color-background-tertiary, #f0f0f0);
   --interactive-accent: var(--color-accent-primary, var(--color-text-primary, #262626));
+  --text-accent: var(--interactive-accent);
   --text-on-accent: var(--color-text-inverse, #ffffff);
   --font-interface: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   --font-monospace: var(--font-mono, ui-monospace, monospace);
+  --layer-popover: 1100;
 }
 
+:root[data-theme="dark"],
+html.theme-dark,
 html[data-theme="dark"] .qcover-dsh-surface,
 .theme-dark .qcover-dsh-surface {
   --text-normal: var(--color-text-primary, #ececec);
   --text-muted: var(--color-text-secondary, #a3a3a3);
   --text-faint: var(--color-text-tertiary, #737373);
+  --text-success: var(--color-text-success, #4ade80);
+  --text-warning: var(--color-text-warning, #fbbf24);
+  --text-error: var(--color-text-danger, #f87171);
   --background-primary: var(--color-background-primary, #161616);
   --background-secondary: var(--color-background-secondary, #202020);
   --background-modifier-border: var(--color-border-primary, #2e2e2e);
   --background-modifier-hover: var(--color-background-tertiary, #292929);
+  --interactive-accent: var(--color-accent-primary, var(--color-text-primary, #ececec));
+  --text-accent: var(--interactive-accent);
   --text-on-accent: var(--color-text-inverse, #161616);
+}
+
+html, body, #app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-family: var(--font-interface);
+}
+
+.qcover-dsh-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.qcover-dsh-mount {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
 }
 
 .qcover-agy-export-notice {
