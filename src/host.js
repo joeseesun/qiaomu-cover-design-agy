@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { StateStore } from "./storage.js";
 import { CoverWorkspace, writeSystemFile } from "./workspace-store.js";
@@ -98,6 +99,81 @@ export class CoverDesignHost {
 
   request(request) {
     return boundedHttpRequest(request);
+  }
+
+  /** Download and verify a bundled font on the host, bypassing the MCP 1 MiB JSON-RPC payload cap. */
+  async downloadBundledFont(request = {}, { fetchImpl } = {}) {
+    const id = String(request.id || "").trim();
+    const file = String(request.file || "").trim();
+    const bytes = Number(request.bytes);
+    const sha256 = String(request.sha256 || "").trim().toLowerCase();
+    const dir = String(request.dir || "QiaomuCoverData").replace(/^\/+|\/+$/g, "") || "QiaomuCoverData";
+    const mirrors = Array.isArray(request.mirrors) ? request.mirrors : [];
+
+    if (!/^[a-z0-9][a-z0-9_-]{0,80}$/i.test(id)) {
+      throw new Error("Invalid font id");
+    }
+    if (!file || file !== path.basename(file) || file.startsWith(".") || !/\.(woff2|woff|ttf|otf)$/i.test(file)) {
+      throw new Error("Invalid font filename");
+    }
+    if (!Number.isInteger(bytes) || bytes <= 0 || bytes > 32 * 1024 * 1024) {
+      throw new Error("Invalid font byte size");
+    }
+    if (!/^[0-9a-f]{64}$/.test(sha256)) {
+      throw new Error("Invalid font SHA-256");
+    }
+    if (dir.split(/[\\/]/).some((p) => p === ".." || p.startsWith("."))) {
+      throw new Error("Invalid font directory");
+    }
+    const validMirrors = mirrors.filter((m) => typeof m === "string" && /^https?:\/\//i.test(m));
+    if (validMirrors.length === 0) {
+      throw new Error("No valid font mirrors");
+    }
+
+    const fontPath = `${dir}/fonts/${file}`;
+    const existing = await this.notes.stat(fontPath).catch(() => null);
+    if (existing?.type === "file" && existing.size === bytes) {
+      return { ok: true, id, path: fontPath, bytes, cached: true };
+    }
+
+    let lastError = new Error("Font download failed");
+    for (const mirror of validMirrors) {
+      const base = mirror.endsWith("/") ? mirror : `${mirror}/`;
+      const fontUrl = `${base}fonts/${encodeURIComponent(file)}`;
+      try {
+        const res = await boundedHttpRequest({ url: fontUrl, method: "GET", timeoutMs: 60_000 }, { fetchImpl });
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const buf = Buffer.from(res.base64, "base64");
+        if (buf.byteLength !== bytes) {
+          throw new Error(`Checksum size mismatch (${buf.byteLength} !== ${bytes})`);
+        }
+        const actualSha = createHash("sha256").update(buf).digest("hex");
+        if (actualSha !== sha256) {
+          throw new Error("Font SHA-256 mismatch");
+        }
+        await this.notes.mkdir(dir).catch(() => {});
+        await this.notes.mkdir(`${dir}/fonts`).catch(() => {});
+        await this.notes.write({ path: fontPath, base64: buf.toString("base64") });
+
+        // Best-effort license text companion (non-fatal)
+        try {
+          const licUrl = `${base}licenses/${encodeURIComponent(id)}.txt`;
+          const licRes = await boundedHttpRequest({ url: licUrl, method: "GET", timeoutMs: 15_000 }, { fetchImpl });
+          if (licRes.status >= 200 && licRes.status < 300 && licRes.base64) {
+            await this.notes.mkdir(`${dir}/fonts/licenses`).catch(() => {});
+            await this.notes.write({ path: `${dir}/fonts/licenses/${id}.txt`, base64: licRes.base64 });
+          }
+        } catch {
+          // Optional license sidecar
+        }
+        return { ok: true, id, path: fontPath, bytes: buf.byteLength };
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+      }
+    }
+    throw lastError;
   }
 
   secretGet(request) {

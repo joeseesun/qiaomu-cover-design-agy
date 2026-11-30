@@ -33,6 +33,7 @@ export const ALLOWED_RPC_METHODS = [
   'folderImageData',
   'magpie',
   'request',
+  'downloadBundledFont',
   'secretGet',
   'secretSet',
   'oauthStart',
@@ -80,7 +81,11 @@ function tokensEqual(a, b) {
 export async function startPreviewServer() {
   const token = randomBytes(24).toString('hex');
   const entries = new Map();
+  const uploads = new Map();
   let totalBytes = 0;
+  let uploadBytes = 0;
+  const UPLOAD_MAX_BYTES = 64 * 1024 * 1024;
+  const UPLOAD_MAX_TOTAL = 128 * 1024 * 1024;
 
   const evictIfNeeded = () => {
     while (entries.size > PREVIEW_MAX_ENTRIES || totalBytes > PREVIEW_MAX_BYTES) {
@@ -92,11 +97,21 @@ export async function startPreviewServer() {
     }
   };
 
+  const evictUploadsIfNeeded = () => {
+    while (uploads.size > 32 || uploadBytes > UPLOAD_MAX_TOTAL) {
+      const oldestKey = uploads.keys().next().value;
+      if (!oldestKey) break;
+      const old = uploads.get(oldestKey);
+      uploads.delete(oldestKey);
+      uploadBytes -= old?.length || 0;
+    }
+  };
+
   let origin = '';
   const server = createServer((req, res) => {
     const corsHeaders = {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type',
       'Cross-Origin-Resource-Policy': 'cross-origin',
       'Cache-Control': 'no-store',
@@ -108,7 +123,7 @@ export async function startPreviewServer() {
       res.end();
       return;
     }
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'POST') {
       res.writeHead(405, { ...corsHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Method Not Allowed');
       return;
@@ -127,6 +142,53 @@ export async function startPreviewServer() {
     if (!tokensEqual(reqToken, token)) {
       res.writeHead(401, { ...corsHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Unauthorized');
+      return;
+    }
+
+    if (req.method === 'POST' && parsed.pathname === '/upload') {
+      const declared = Number(req.headers['content-length'] || '0');
+      if (Number.isFinite(declared) && declared > UPLOAD_MAX_BYTES) {
+        res.writeHead(413, { ...corsHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Upload exceeds 64 MB');
+        return;
+      }
+      const chunks = [];
+      let total = 0;
+      let aborted = false;
+      req.on('data', (chunk) => {
+        if (aborted) return;
+        total += chunk.length;
+        if (total > UPLOAD_MAX_BYTES) {
+          aborted = true;
+          res.writeHead(413, { ...corsHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Upload exceeds 64 MB');
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => {
+        if (aborted) return;
+        const buf = Buffer.concat(chunks, total);
+        const uploadId = randomUUID();
+        uploads.set(uploadId, buf);
+        uploadBytes += buf.length;
+        evictUploadsIfNeeded();
+        res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ uploadId }));
+      });
+      req.on('error', () => {
+        if (!aborted && !res.headersSent) {
+          res.writeHead(400, { ...corsHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Upload failed');
+        }
+      });
+      return;
+    }
+
+    if (req.method === 'POST') {
+      res.writeHead(404, { ...corsHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
       return;
     }
 
@@ -176,9 +238,18 @@ export async function startPreviewServer() {
       evictIfNeeded();
       return `${origin}/blob/${id}?token=${token}`;
     },
+    consumeUpload(uploadId) {
+      if (typeof uploadId !== 'string' || !uploads.has(uploadId)) return null;
+      const buf = uploads.get(uploadId);
+      uploads.delete(uploadId);
+      uploadBytes -= buf?.length || 0;
+      return buf;
+    },
     async close() {
       entries.clear();
+      uploads.clear();
       totalBytes = 0;
+      uploadBytes = 0;
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(() => resolve()));
     },
@@ -215,18 +286,32 @@ function readPackageMeta() {
   return { name: 'qiaomu-cover-design-agy', version: '0.1.0' };
 }
 
-function readAppHtml() {
+function readAppHtml(preview) {
+  let html;
   if (process.env.QIAOMU_COVER_DESIGN_APP_HTML && existsSync(process.env.QIAOMU_COVER_DESIGN_APP_HTML)) {
-    return readFileSync(process.env.QIAOMU_COVER_DESIGN_APP_HTML, 'utf8');
+    html = readFileSync(process.env.QIAOMU_COVER_DESIGN_APP_HTML, 'utf8');
+  } else {
+    const candidates = [
+      path.join(HERE, 'app.html'),
+      path.join(ROOT, 'dist', 'app.html'),
+    ];
+    for (const file of candidates) {
+      if (existsSync(file)) {
+        html = readFileSync(file, 'utf8');
+        break;
+      }
+    }
   }
-  const candidates = [
-    path.join(HERE, 'app.html'),
-    path.join(ROOT, 'dist', 'app.html'),
-  ];
-  for (const file of candidates) {
-    if (existsSync(file)) return readFileSync(file, 'utf8');
+  if (!html) {
+    throw new Error('MCP App bundle missing (expected dist/app.html). Run: npm run build');
   }
-  throw new Error('MCP App bundle missing (expected dist/app.html). Run: npm run build');
+  if (!preview?.origin || !preview?.token) return html;
+  const payload = JSON.stringify({ origin: preview.origin, token: preview.token }).replace(/</g, '\\u003c');
+  const scriptTag = `<script>window.__QCOVER_PREVIEW__=${payload};</script>`;
+  if (html.includes('</head>')) {
+    return html.replace('</head>', `${scriptTag}</head>`);
+  }
+  return `${scriptTag}${html}`;
 }
 
 function buildResourceMeta(previewOrigin) {
@@ -416,7 +501,36 @@ export function createMcpRuntime(options = {}) {
       }
       const rpcArgs = Array.isArray(args.args) ? args.args : [];
       try {
-        const value = await host[method](...rpcArgs);
+        let effectiveArgs = rpcArgs;
+        if ((method === 'fileWrite' || method === 'exportFile') && rpcArgs[0]?.uploadId) {
+          const preview = await ensurePreview();
+          const uploaded = preview?.consumeUpload?.(rpcArgs[0].uploadId);
+          if (!uploaded) {
+            throw new Error('Preview upload expired or missing');
+          }
+          effectiveArgs = [{ ...rpcArgs[0], uploadId: undefined, base64: uploaded.toString('base64') }, ...rpcArgs.slice(1)];
+        }
+        const value = await host[method](...effectiveArgs);
+
+        if (method === 'request' && typeof value?.base64 === 'string') {
+          const bytes = Buffer.from(value.base64, 'base64');
+          if (bytes.length > BINARY_PREVIEW_THRESHOLD) {
+            const preview = await ensurePreview();
+            const contentType = String(value.headers?.['content-type'] || 'application/octet-stream').split(';')[0].trim() || 'application/octet-stream';
+            const previewUrl = preview.registerBytes(bytes, contentType, 'response.bin');
+            return {
+              content: [{ type: 'text', text: 'ok' }],
+              structuredContent: {
+                ok: true,
+                value: {
+                  status: value.status,
+                  headers: value.headers,
+                  previewUrl,
+                },
+              },
+            };
+          }
+        }
 
         if (method === 'fileRead' && typeof value?.base64 === 'string') {
           const bytes = Buffer.from(value.base64, 'base64');
@@ -442,8 +556,8 @@ export function createMcpRuntime(options = {}) {
           const bytes = Buffer.from(value.base64, 'base64');
           if (bytes.length > BINARY_PREVIEW_THRESHOLD) {
             const preview = await ensurePreview();
-            const imagePath = rpcArgs[0]?.image?.path || rpcArgs[0]?.image?.name || 'image.png';
-            const mime = rpcArgs[0]?.image?.type || mimeForPath(imagePath);
+            const imagePath = effectiveArgs[0]?.image?.path || effectiveArgs[0]?.image?.name || 'image.png';
+            const mime = effectiveArgs[0]?.image?.type || mimeForPath(imagePath);
             const previewUrl = preview.registerBytes(bytes, mime, path.basename(imagePath));
             return {
               content: [{ type: 'text', text: 'ok' }],
@@ -457,8 +571,8 @@ export function createMcpRuntime(options = {}) {
 
         if (method === 'exportFile' && typeof value === 'string') {
           let previewUrl;
-          if (typeof rpcArgs[0]?.base64 === 'string') {
-            const bytes = Buffer.from(rpcArgs[0].base64, 'base64');
+          if (typeof effectiveArgs[0]?.base64 === 'string') {
+            const bytes = Buffer.from(effectiveArgs[0].base64, 'base64');
             const preview = await ensurePreview();
             previewUrl = preview.registerBytes(bytes, mimeForPath(value), path.basename(value));
           }
@@ -540,7 +654,7 @@ export function createMcpRuntime(options = {}) {
             {
               uri: APP_URI,
               mimeType: 'text/html;profile=mcp-app',
-              text: readAppHtml(),
+              text: readAppHtml(preview),
               _meta: buildResourceMeta(preview.origin),
             },
           ],

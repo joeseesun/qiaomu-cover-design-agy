@@ -1,4 +1,4 @@
-import { App, normalizePath, requestUrl, TFile } from '../harness-ui';
+import { App, nativeHost, normalizePath, requestUrl, TFile } from '../harness-ui';
 import { LibFont, looksLikeFont, unzipEntry } from './fontlib';
 import { BUNDLED_FONTS, FONT_LIBRARY_REPO, FONT_LIBRARY_VERSION } from './fontmanifest';
 import { fetchFont, fontMirrors, syncFonts, syncPlan, type SyncIO } from './fontsync';
@@ -71,7 +71,29 @@ export class FontService {
   private fetchBundled(b: BundledFont): Promise<boolean> {
     if (this.present.has(b.id)) return Promise.resolve(true);
     let p = this.fetching.get(b.id); if (p) return p;
-    p = fetchFont(b, fontMirrors(FONT_LIBRARY_REPO, FONT_LIBRARY_VERSION), this.io()).then(() => { this.present.add(b.id); this.failedIds.delete(b.id); this.emit(); return true; }, () => { this.failedIds.add(b.id); this.emit(); return false; }).finally(() => this.fetching.delete(b.id));
+    const mirrors = fontMirrors(FONT_LIBRARY_REPO, FONT_LIBRARY_VERSION);
+    let download: Promise<unknown>;
+    let direct = false;
+    try {
+      const host = nativeHost();
+      if (typeof host?.downloadBundledFont === 'function') {
+        direct = true;
+        download = host.downloadBundledFont({
+          id: b.id,
+          file: b.file,
+          bytes: b.bytes,
+          sha256: b.sha256,
+          mirrors,
+          dir: this.dir() || 'QiaomuCoverData',
+        });
+      }
+    } catch {
+      direct = false;
+    }
+    if (!direct) {
+      download = fetchFont(b, mirrors, this.io());
+    }
+    p = download!.then(() => { this.present.add(b.id); this.failedIds.delete(b.id); this.emit(); return true; }, () => { this.failedIds.add(b.id); this.emit(); return false; }).finally(() => this.fetching.delete(b.id));
     this.fetching.set(b.id, p); return p;
   }
   /**
@@ -96,8 +118,8 @@ export class FontService {
     let map = this.bundledLoaded.get(doc); if (!map) { map = new Map(); this.bundledLoaded.set(doc, map); }
     let p = map.get(b.family); if (p) return p;
     p = (async () => {
-      const data = await this.app.vault.adapter.readBinary(normalizePath(`${this.dir()}/fonts/${b.file}`)); const url = URL.createObjectURL(new Blob([data], { type: MIME[b.file.split('.').pop() ?? 'woff2'] ?? 'font/woff2' }));
-      try { const face = new FontFace(b.family, `url(${url})`, { display: 'block' }); await face.load(); (doc.fonts as MutableFonts).add(face); cache.clearFontCache(b.family); let set = this.bundledReady.get(doc); if (!set) { set = new Set(); this.bundledReady.set(doc, set); } set.add(b.family); } finally { URL.revokeObjectURL(url); }
+      const data = await this.app.vault.adapter.readBinary(normalizePath(`${this.dir()}/fonts/${b.file}`));
+      const face = new FontFace(b.family, data, { display: 'block' }); await face.load(); (doc.fonts as MutableFonts).add(face); cache.clearFontCache(b.family); let set = this.bundledReady.get(doc); if (!set) { set = new Set(); this.bundledReady.set(doc, set); } set.add(b.family);
     })();
     map.set(b.family, p); p.catch(() => map!.delete(b.family)); return p;
   }
@@ -175,10 +197,8 @@ export class FontService {
     for (const [path, font] of this.bytes) {
       if (faces.has(path)) continue;
       try {
-        // From a blob URL rather than a copied buffer: no 8 MB copy, and the browser decodes the font as a normal resource load.
-        const url = URL.createObjectURL(new Blob([font.data]));
-        const face = new FontFace(font.family, `url(${url})`, { display: 'block' });
-        try { await face.load(); } finally { URL.revokeObjectURL(url); } (doc.fonts as MutableFonts).add(face); faces.set(path, { face, mtime: font.mtime }); cache.clearFontCache(font.family);
+        const face = new FontFace(font.family, font.data, { display: 'block' });
+        await face.load(); (doc.fonts as MutableFonts).add(face); faces.set(path, { face, mtime: font.mtime }); cache.clearFontCache(font.family);
         await new Promise(r => window.setTimeout(r, 16)); // big CJK faces parse on the main thread; let the UI breathe between them
       } catch { /* a corrupt file must not block the others */ }
     }

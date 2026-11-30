@@ -42,6 +42,14 @@
 
 要求已安装 Node.js >= 22 与 Antigravity CLI（`agy`）：
 
+**方式 A · 一句话让 Antigravity 自己装（最省事）：**
+
+直接在 Antigravity 对话框里发送：
+
+> 「请帮我用 `agy plugin install https://github.com/joeseesun/qiaomu-cover-design-agy` 安装乔木封面设计插件，安装完成后打开它的侧边栏面板。」
+
+**方式 B · 终端一行命令安装：**
+
 ```bash
 agy plugin install https://github.com/joeseesun/qiaomu-cover-design-agy
 ```

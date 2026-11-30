@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import CoverDesignHost from '../src/host.js';
+import { boundedHttpRequest } from '../src/network.js';
 
 function startMcpClient(dataDir) {
   const child = spawn(
@@ -58,7 +62,7 @@ test('bundled MCP stdio server handles initialize, tools, presets, CSP, preview 
 
     const rpcTool = tools.find((t) => t.name === 'host_rpc');
     assert.deepEqual(rpcTool._meta.ui.visibility, ['app']);
-    assert.equal(rpcTool.inputSchema.properties.method.enum.length, 25);
+    assert.equal(rpcTool.inputSchema.properties.method.enum.length, 26);
 
     const { resources } = await client.request('resources/list');
     assert.equal(resources[0].uri, 'ui://qiaomu-cover-design/app.html');
@@ -72,8 +76,12 @@ test('bundled MCP stdio server handles initialize, tools, presets, CSP, preview 
     const readRes = await client.request('resources/read', { uri: 'ui://qiaomu-cover-design/app.html' });
     const appHtml = readRes.contents[0].text;
     assert.ok(appHtml.includes('<!doctype html>'));
+    assert.ok(appHtml.includes('window.__QCOVER_PREVIEW__='), 'app.html must receive __QCOVER_PREVIEW__ bootstrap');
     assert.ok(appHtml.includes('qcover-dsh-host qcover-dsh-surface'), 'app.html must mount inside qcover-dsh-host qcover-dsh-surface');
     assert.ok(appHtml.includes('--text-normal:var(--color-text-primary'), 'app.html must bridge --text-normal from --color-text-primary');
+    const previewCfgMatch = appHtml.match(/window\.__QCOVER_PREVIEW__=(\{[^;]+\});/);
+    assert.ok(previewCfgMatch);
+    const previewCfg = JSON.parse(previewCfgMatch[1]);
 
     const presetsRes = await client.request('tools/call', {
       name: 'cover_list_presets',
@@ -157,8 +165,138 @@ test('bundled MCP stdio server handles initialize, tools, presets, CSP, preview 
       arguments: { action: 'inventory' },
     });
     assert.ok(inv.structuredContent.files.some((f) => f.path === 'Fonts/large-sample.woff2'));
+
+    // Verify POST /upload + uploadId bypasses JSON-RPC size cap on multi-MB fileWrite
+    const uploadBytes = Buffer.alloc(700 * 1024, 0x52);
+    const uploadRes = await fetch(`${previewCfg.origin}/upload?token=${encodeURIComponent(previewCfg.token)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: uploadBytes,
+    });
+    assert.equal(uploadRes.status, 200);
+    const { uploadId } = await uploadRes.json();
+    assert.ok(uploadId);
+
+    const uploadedWrite = await client.request('tools/call', {
+      name: 'host_rpc',
+      arguments: {
+        method: 'fileWrite',
+        args: [{ path: 'Fonts/uploaded-via-preview.woff2', uploadId }],
+      },
+    });
+    assert.equal(uploadedWrite.structuredContent.ok, true);
+    const readUploaded = await client.request('tools/call', {
+      name: 'host_rpc',
+      arguments: { method: 'fileRead', args: [{ path: 'Fonts/uploaded-via-preview.woff2', binary: true }] },
+    });
+    const uploadedFetched = Buffer.from(await (await fetch(readUploaded.structuredContent.value.previewUrl)).arrayBuffer());
+    assert.equal(Buffer.compare(uploadedFetched, uploadBytes), 0);
+
+    // Verify large request (> 500 KB) returns previewUrl instead of >1MB base64 payload
+    const bigFontBody = Buffer.alloc(600 * 1024, 0x37);
+    const bigServer = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'font/woff2' });
+      res.end(bigFontBody);
+    });
+    await new Promise((resolve) => bigServer.listen(0, '127.0.0.1', resolve));
+    try {
+      const bigPort = bigServer.address().port;
+      const reqRes = await client.request('tools/call', {
+        name: 'host_rpc',
+        arguments: { method: 'request', args: [{ url: `http://127.0.0.1:${bigPort}/font.woff2`, method: 'GET' }] },
+      });
+      assert.equal(reqRes.structuredContent.ok, true);
+      assert.equal(reqRes.structuredContent.value.base64, undefined);
+      assert.ok(reqRes.structuredContent.value.previewUrl.startsWith(csp.connectDomains[0]));
+      const streamBuf = Buffer.from(await (await fetch(reqRes.structuredContent.value.previewUrl)).arrayBuffer());
+      assert.equal(Buffer.compare(streamBuf, bigFontBody), 0);
+    } finally {
+      await new Promise((resolve) => bigServer.close(resolve));
+    }
   } finally {
     await client.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('downloadBundledFont follows public cross-origin redirects, verifies SHA-256, and keeps credentialed redirects blocked', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'qiaomu-cover-font-dl-'));
+  const fontBytes = Buffer.alloc(1200 * 1024, 0x46);
+  const sha = createHash('sha256').update(fontBytes).digest('hex');
+
+  const cdnServer = createServer((req, res) => {
+    if (req.url === '/cdn/testfont.woff2') {
+      res.writeHead(200, { 'Content-Type': 'font/woff2' });
+      res.end(fontBytes);
+      return;
+    }
+    if (req.url === '/cdn/testfont.txt') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('OFL-1.1');
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((resolve) => cdnServer.listen(0, '127.0.0.1', resolve));
+  const cdnPort = cdnServer.address().port;
+
+  const mirrorServer = createServer((req, res) => {
+    if (req.url === '/mirror/fonts/testfont.woff2') {
+      res.writeHead(302, { Location: `http://127.0.0.1:${cdnPort}/cdn/testfont.woff2` });
+      res.end();
+      return;
+    }
+    if (req.url === '/mirror/licenses/testfont.txt') {
+      res.writeHead(302, { Location: `http://127.0.0.1:${cdnPort}/cdn/testfont.txt` });
+      res.end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((resolve) => mirrorServer.listen(0, '127.0.0.1', resolve));
+  const mirrorPort = mirrorServer.address().port;
+
+  const host = new CoverDesignHost({ dataDir: dir });
+  try {
+    const res = await host.downloadBundledFont({
+      id: 'testfont',
+      file: 'testfont.woff2',
+      bytes: fontBytes.byteLength,
+      sha256: sha,
+      mirrors: [`http://127.0.0.1:${mirrorPort}/mirror/`],
+      dir: 'QiaomuCoverData',
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.bytes, fontBytes.byteLength);
+
+    const saved = await host.fileRead({ path: 'QiaomuCoverData/fonts/testfont.woff2', binary: true });
+    assert.equal(Buffer.compare(Buffer.from(saved.base64, 'base64'), fontBytes), 0);
+    const lic = await host.fileRead({ path: 'QiaomuCoverData/fonts/licenses/testfont.txt' });
+    assert.equal(lic.text, 'OFL-1.1');
+
+    // Second call short-circuits as cached
+    const cached = await host.downloadBundledFont({
+      id: 'testfont',
+      file: 'testfont.woff2',
+      bytes: fontBytes.byteLength,
+      sha256: sha,
+      mirrors: [`http://127.0.0.1:${mirrorPort}/mirror/`],
+      dir: 'QiaomuCoverData',
+    });
+    assert.equal(cached.cached, true);
+
+    // Credentialed requests still strictly refuse cross-origin redirects
+    await assert.rejects(
+      boundedHttpRequest({
+        url: `http://127.0.0.1:${mirrorPort}/mirror/fonts/testfont.woff2`,
+        headers: { Authorization: 'Bearer secret-token' },
+      }),
+      /Cross-origin HTTP redirect refused/,
+    );
+  } finally {
+    host.dispose();
+    await new Promise((resolve) => cdnServer.close(resolve));
+    await new Promise((resolve) => mirrorServer.close(resolve));
     await rm(dir, { recursive: true, force: true });
   }
 });
