@@ -37,6 +37,7 @@ const HOST_METHODS = [
   'folderImageData',
   'magpie',
   'request',
+  'downloadBundledFont',
   'secretGet',
   'secretSet',
   'oauthStart',

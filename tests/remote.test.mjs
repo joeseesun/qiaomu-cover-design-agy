@@ -1,9 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import {
   createConcurrencyQueue,
+  createSubtleDigestShim,
   installSafeStorageShim,
   mcpRemoteApi,
+  sha256Hex,
 } from '../src/agy/mcp-bridge.js';
 
 test('mcpRemoteApi unwraps structuredContent envelopes, fetches large previewUrls, and notifies export hooks', async () => {
@@ -121,4 +124,77 @@ test('installSafeStorageShim replaces throwing localStorage gracefully', () => {
     if (original) Object.defineProperty(globalThis, 'localStorage', original);
     else delete globalThis.localStorage;
   }
+});
+
+test('createSubtleDigestShim matches Node crypto SHA-256 and SHA-1 across block boundaries', async () => {
+  const shim = createSubtleDigestShim();
+  const samples = [
+    Buffer.alloc(0),
+    Buffer.from('abc'),
+    Buffer.alloc(55, 0x61),
+    Buffer.alloc(56, 0x62),
+    Buffer.alloc(64, 0x63),
+    Buffer.alloc(128, 0x64),
+    Buffer.from('乔木封面字体下载测试-unicode-payload-'.repeat(400)),
+  ];
+  for (const buf of samples) {
+    const expected256 = createHash('sha256').update(buf).digest('hex');
+    const expected1 = createHash('sha1').update(buf).digest('hex');
+    assert.equal(sha256Hex(buf), expected256);
+    const actual256 = Buffer.from(await shim.digest('SHA-256', buf)).toString('hex');
+    const actual1 = Buffer.from(await shim.digest('SHA-1', buf)).toString('hex');
+    assert.equal(actual256, expected256);
+    assert.equal(actual1, expected1);
+  }
+});
+
+test('mcpRemoteApi uploads oversized fileWrite via preview server and hydrates request previewUrl', async () => {
+  const bigBytes = Buffer.alloc(600 * 1024, 0x45);
+  const bigBase64 = bigBytes.toString('base64');
+  let capturedCallArgs = null;
+  const api = mcpRemoteApi(
+    {
+      callServerTool: async ({ arguments: payload }) => {
+        if (payload.method === 'fileWrite') {
+          capturedCallArgs = payload.args;
+          return { structuredContent: { ok: true, value: { path: payload.args[0].path } } };
+        }
+        if (payload.method === 'request') {
+          return {
+            structuredContent: {
+              ok: true,
+              value: {
+                status: 200,
+                headers: { 'content-type': 'font/woff2' },
+                previewUrl: 'http://127.0.0.1:41234/blob/font1?token=tok',
+              },
+            },
+          };
+        }
+        return { structuredContent: { ok: false, error: 'unexpected' } };
+      },
+    },
+    ['fileWrite', 'request'],
+    {
+      preview: { origin: 'http://127.0.0.1:41234', token: 'tok' },
+      fetchImpl: async (url, init) => {
+        if (url === 'http://127.0.0.1:41234/upload?token=tok' && init?.method === 'POST') {
+          assert.equal(Buffer.from(init.body).byteLength, bigBytes.byteLength);
+          return { ok: true, status: 200, json: async () => ({ uploadId: 'up-123' }) };
+        }
+        if (url === 'http://127.0.0.1:41234/blob/font1?token=tok') {
+          return { ok: true, status: 200, arrayBuffer: async () => bigBytes.buffer };
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      },
+    },
+  );
+
+  await api.fileWrite({ path: 'Fonts/big.woff2', base64: bigBase64 });
+  assert.equal(capturedCallArgs[0].uploadId, 'up-123');
+  assert.equal(capturedCallArgs[0].base64, undefined);
+
+  const reqOut = await api.request({ url: 'https://cdn.example/big.woff2' });
+  assert.equal(reqOut.status, 200);
+  assert.equal(reqOut.base64, bigBase64);
 });

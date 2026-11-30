@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 // src/host.js
 import path3 from "node:path";
+import { createHash as createHash3 } from "node:crypto";
 import { homedir as homedir2 } from "node:os";
 
 // src/storage.js
@@ -1019,24 +1020,59 @@ var CredentialStore = class {
 
 // src/network.js
 var LIMIT2 = 32 * 1024 * 1024;
+var SENSITIVE_HEADERS = ["authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie"];
+var SENSITIVE_QUERY_KEYS = ["key", "api_key", "apikey", "token", "access_token", "secret", "signature", "x-amz-signature"];
+function hasRequestCredentials(url, headers) {
+  for (const name of SENSITIVE_HEADERS) {
+    if (headers.has(name)) return true;
+  }
+  for (const key of url.searchParams.keys()) {
+    if (SENSITIVE_QUERY_KEYS.includes(key.toLowerCase())) return true;
+  }
+  return false;
+}
 async function boundedHttpRequest(request, { fetchImpl = fetch } = {}) {
   if (!request || typeof request.url !== "string") throw Error("Invalid HTTP request");
   let url = new URL(request.url);
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw Error("HTTP(S) URLs without embedded credentials are required");
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw Error("HTTP(S) URLs without embedded credentials are required");
+  }
   const method = String(request.method || "GET").toUpperCase();
-  if (!["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].includes(method)) throw Error("Unsupported HTTP method");
+  if (!["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].includes(method)) {
+    throw Error("Unsupported HTTP method");
+  }
   const headers = new Headers(request.headers || {});
   if (request.contentType) headers.set("content-type", request.contentType);
   let body = request.base64 ? Buffer.from(request.base64, "base64") : request.body;
-  if (body != null && (typeof body !== "string" && !Buffer.isBuffer(body))) throw Error("Invalid request body");
+  if (body != null && typeof body !== "string" && !Buffer.isBuffer(body)) {
+    throw Error("Invalid request body");
+  }
   if (body && Buffer.byteLength(body) > LIMIT2) throw Error("HTTP request exceeds 32 MB");
-  const signal = AbortSignal.timeout(18e4);
+  const authenticated = hasRequestCredentials(url, headers);
+  const timeoutMs = Number.isFinite(Number(request.timeoutMs)) ? Math.max(1e3, Math.min(18e4, Number(request.timeoutMs))) : 18e4;
+  const signal = AbortSignal.timeout(timeoutMs);
   for (let hop = 0; hop < 5; hop++) {
-    const response = await fetchImpl(url, { method, headers, body: ["GET", "HEAD"].includes(method) ? void 0 : body, redirect: "manual", signal });
+    const response = await fetchImpl(url, {
+      method,
+      headers,
+      body: ["GET", "HEAD"].includes(method) ? void 0 : body,
+      redirect: "manual",
+      signal
+    });
     if ([301, 302, 303, 307, 308].includes(response.status) && response.headers.get("location")) {
       await response.body?.cancel();
       const target = new URL(response.headers.get("location"), url);
-      if (target.origin !== url.origin || !["http:", "https:"].includes(target.protocol)) throw Error("Cross-origin HTTP redirect refused");
+      if (!["http:", "https:"].includes(target.protocol) || target.username || target.password) {
+        throw Error("Cross-origin HTTP redirect refused");
+      }
+      if (target.origin !== url.origin) {
+        if (authenticated || method !== "GET" && method !== "HEAD") {
+          throw Error("Cross-origin HTTP redirect refused");
+        }
+        headers.delete("authorization");
+        headers.delete("proxy-authorization");
+        headers.delete("cookie");
+      }
       if (method !== "GET" && method !== "HEAD") throw Error("Provider request redirect refused");
       url = target;
       continue;
@@ -1052,7 +1088,11 @@ async function boundedHttpRequest(request, { fetchImpl = fetch } = {}) {
       if (total > LIMIT2) throw Error("HTTP response exceeds 32 MB");
       chunks.push(chunk);
     }
-    return { status: response.status, headers: Object.fromEntries(response.headers), base64: Buffer.concat(chunks).toString("base64") };
+    return {
+      status: response.status,
+      headers: Object.fromEntries(response.headers),
+      base64: Buffer.concat(chunks).toString("base64")
+    };
   }
   throw Error("Too many HTTP redirects");
 }
@@ -1124,6 +1164,77 @@ var CoverDesignHost = class {
   }
   request(request) {
     return boundedHttpRequest(request);
+  }
+  /** Download and verify a bundled font on the host, bypassing the MCP 1 MiB JSON-RPC payload cap. */
+  async downloadBundledFont(request = {}, { fetchImpl } = {}) {
+    const id = String(request.id || "").trim();
+    const file = String(request.file || "").trim();
+    const bytes = Number(request.bytes);
+    const sha256 = String(request.sha256 || "").trim().toLowerCase();
+    const dir = String(request.dir || "QiaomuCoverData").replace(/^\/+|\/+$/g, "") || "QiaomuCoverData";
+    const mirrors = Array.isArray(request.mirrors) ? request.mirrors : [];
+    if (!/^[a-z0-9][a-z0-9_-]{0,80}$/i.test(id)) {
+      throw new Error("Invalid font id");
+    }
+    if (!file || file !== path3.basename(file) || file.startsWith(".") || !/\.(woff2|woff|ttf|otf)$/i.test(file)) {
+      throw new Error("Invalid font filename");
+    }
+    if (!Number.isInteger(bytes) || bytes <= 0 || bytes > 32 * 1024 * 1024) {
+      throw new Error("Invalid font byte size");
+    }
+    if (!/^[0-9a-f]{64}$/.test(sha256)) {
+      throw new Error("Invalid font SHA-256");
+    }
+    if (dir.split(/[\\/]/).some((p) => p === ".." || p.startsWith("."))) {
+      throw new Error("Invalid font directory");
+    }
+    const validMirrors = mirrors.filter((m) => typeof m === "string" && /^https?:\/\//i.test(m));
+    if (validMirrors.length === 0) {
+      throw new Error("No valid font mirrors");
+    }
+    const fontPath = `${dir}/fonts/${file}`;
+    const existing = await this.notes.stat(fontPath).catch(() => null);
+    if (existing?.type === "file" && existing.size === bytes) {
+      return { ok: true, id, path: fontPath, bytes, cached: true };
+    }
+    let lastError = new Error("Font download failed");
+    for (const mirror of validMirrors) {
+      const base = mirror.endsWith("/") ? mirror : `${mirror}/`;
+      const fontUrl = `${base}fonts/${encodeURIComponent(file)}`;
+      try {
+        const res = await boundedHttpRequest({ url: fontUrl, method: "GET", timeoutMs: 6e4 }, { fetchImpl });
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const buf = Buffer.from(res.base64, "base64");
+        if (buf.byteLength !== bytes) {
+          throw new Error(`Checksum size mismatch (${buf.byteLength} !== ${bytes})`);
+        }
+        const actualSha = createHash3("sha256").update(buf).digest("hex");
+        if (actualSha !== sha256) {
+          throw new Error("Font SHA-256 mismatch");
+        }
+        await this.notes.mkdir(dir).catch(() => {
+        });
+        await this.notes.mkdir(`${dir}/fonts`).catch(() => {
+        });
+        await this.notes.write({ path: fontPath, base64: buf.toString("base64") });
+        try {
+          const licUrl = `${base}licenses/${encodeURIComponent(id)}.txt`;
+          const licRes = await boundedHttpRequest({ url: licUrl, method: "GET", timeoutMs: 15e3 }, { fetchImpl });
+          if (licRes.status >= 200 && licRes.status < 300 && licRes.base64) {
+            await this.notes.mkdir(`${dir}/fonts/licenses`).catch(() => {
+            });
+            await this.notes.write({ path: `${dir}/fonts/licenses/${id}.txt`, base64: licRes.base64 });
+          }
+        } catch {
+        }
+        return { ok: true, id, path: fontPath, bytes: buf.byteLength };
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+      }
+    }
+    throw lastError;
   }
   secretGet(request) {
     return this.credentials.get(request.id);
@@ -2854,6 +2965,7 @@ var ALLOWED_RPC_METHODS = [
   "folderImageData",
   "magpie",
   "request",
+  "downloadBundledFont",
   "secretGet",
   "secretSet",
   "oauthStart",
@@ -2894,7 +3006,11 @@ function tokensEqual(a, b) {
 async function startPreviewServer() {
   const token = randomBytes(24).toString("hex");
   const entries = /* @__PURE__ */ new Map();
+  const uploads = /* @__PURE__ */ new Map();
   let totalBytes = 0;
+  let uploadBytes = 0;
+  const UPLOAD_MAX_BYTES = 64 * 1024 * 1024;
+  const UPLOAD_MAX_TOTAL = 128 * 1024 * 1024;
   const evictIfNeeded = () => {
     while (entries.size > PREVIEW_MAX_ENTRIES || totalBytes > PREVIEW_MAX_BYTES) {
       const oldestKey = entries.keys().next().value;
@@ -2904,11 +3020,20 @@ async function startPreviewServer() {
       totalBytes -= old?.bytes?.length || 0;
     }
   };
+  const evictUploadsIfNeeded = () => {
+    while (uploads.size > 32 || uploadBytes > UPLOAD_MAX_TOTAL) {
+      const oldestKey = uploads.keys().next().value;
+      if (!oldestKey) break;
+      const old = uploads.get(oldestKey);
+      uploads.delete(oldestKey);
+      uploadBytes -= old?.length || 0;
+    }
+  };
   let origin = "";
   const server = createServer((req, res) => {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type",
       "Cross-Origin-Resource-Policy": "cross-origin",
       "Cache-Control": "no-store",
@@ -2919,7 +3044,7 @@ async function startPreviewServer() {
       res.end();
       return;
     }
-    if (req.method !== "GET" && req.method !== "HEAD") {
+    if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "POST") {
       res.writeHead(405, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
       res.end("Method Not Allowed");
       return;
@@ -2936,6 +3061,51 @@ async function startPreviewServer() {
     if (!tokensEqual(reqToken, token)) {
       res.writeHead(401, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
       res.end("Unauthorized");
+      return;
+    }
+    if (req.method === "POST" && parsed.pathname === "/upload") {
+      const declared = Number(req.headers["content-length"] || "0");
+      if (Number.isFinite(declared) && declared > UPLOAD_MAX_BYTES) {
+        res.writeHead(413, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Upload exceeds 64 MB");
+        return;
+      }
+      const chunks = [];
+      let total = 0;
+      let aborted = false;
+      req.on("data", (chunk) => {
+        if (aborted) return;
+        total += chunk.length;
+        if (total > UPLOAD_MAX_BYTES) {
+          aborted = true;
+          res.writeHead(413, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+          res.end("Upload exceeds 64 MB");
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (aborted) return;
+        const buf = Buffer.concat(chunks, total);
+        const uploadId = randomUUID4();
+        uploads.set(uploadId, buf);
+        uploadBytes += buf.length;
+        evictUploadsIfNeeded();
+        res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ uploadId }));
+      });
+      req.on("error", () => {
+        if (!aborted && !res.headersSent) {
+          res.writeHead(400, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+          res.end("Upload failed");
+        }
+      });
+      return;
+    }
+    if (req.method === "POST") {
+      res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not Found");
       return;
     }
     const match = /^\/blob\/([a-zA-Z0-9-]+)$/.exec(parsed.pathname);
@@ -2979,9 +3149,18 @@ async function startPreviewServer() {
       evictIfNeeded();
       return `${origin}/blob/${id}?token=${token}`;
     },
+    consumeUpload(uploadId) {
+      if (typeof uploadId !== "string" || !uploads.has(uploadId)) return null;
+      const buf = uploads.get(uploadId);
+      uploads.delete(uploadId);
+      uploadBytes -= buf?.length || 0;
+      return buf;
+    },
     async close() {
       entries.clear();
+      uploads.clear();
       totalBytes = 0;
+      uploadBytes = 0;
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(() => resolve()));
     }
@@ -3014,18 +3193,32 @@ function readPackageMeta() {
   }
   return { name: "qiaomu-cover-design-agy", version: "0.1.0" };
 }
-function readAppHtml() {
+function readAppHtml(preview) {
+  let html;
   if (process.env.QIAOMU_COVER_DESIGN_APP_HTML && existsSync(process.env.QIAOMU_COVER_DESIGN_APP_HTML)) {
-    return readFileSync(process.env.QIAOMU_COVER_DESIGN_APP_HTML, "utf8");
+    html = readFileSync(process.env.QIAOMU_COVER_DESIGN_APP_HTML, "utf8");
+  } else {
+    const candidates = [
+      path4.join(HERE, "app.html"),
+      path4.join(ROOT, "dist", "app.html")
+    ];
+    for (const file of candidates) {
+      if (existsSync(file)) {
+        html = readFileSync(file, "utf8");
+        break;
+      }
+    }
   }
-  const candidates = [
-    path4.join(HERE, "app.html"),
-    path4.join(ROOT, "dist", "app.html")
-  ];
-  for (const file of candidates) {
-    if (existsSync(file)) return readFileSync(file, "utf8");
+  if (!html) {
+    throw new Error("MCP App bundle missing (expected dist/app.html). Run: npm run build");
   }
-  throw new Error("MCP App bundle missing (expected dist/app.html). Run: npm run build");
+  if (!preview?.origin || !preview?.token) return html;
+  const payload = JSON.stringify({ origin: preview.origin, token: preview.token }).replace(/</g, "\\u003c");
+  const scriptTag = `<script>window.__QCOVER_PREVIEW__=${payload};</script>`;
+  if (html.includes("</head>")) {
+    return html.replace("</head>", `${scriptTag}</head>`);
+  }
+  return `${scriptTag}${html}`;
 }
 function buildResourceMeta(previewOrigin) {
   return {
@@ -3203,7 +3396,35 @@ ${JSON.stringify(res, null, 2)}` }],
       }
       const rpcArgs = Array.isArray(args.args) ? args.args : [];
       try {
-        const value = await host[method](...rpcArgs);
+        let effectiveArgs = rpcArgs;
+        if ((method === "fileWrite" || method === "exportFile") && rpcArgs[0]?.uploadId) {
+          const preview = await ensurePreview();
+          const uploaded = preview?.consumeUpload?.(rpcArgs[0].uploadId);
+          if (!uploaded) {
+            throw new Error("Preview upload expired or missing");
+          }
+          effectiveArgs = [{ ...rpcArgs[0], uploadId: void 0, base64: uploaded.toString("base64") }, ...rpcArgs.slice(1)];
+        }
+        const value = await host[method](...effectiveArgs);
+        if (method === "request" && typeof value?.base64 === "string") {
+          const bytes = Buffer.from(value.base64, "base64");
+          if (bytes.length > BINARY_PREVIEW_THRESHOLD) {
+            const preview = await ensurePreview();
+            const contentType = String(value.headers?.["content-type"] || "application/octet-stream").split(";")[0].trim() || "application/octet-stream";
+            const previewUrl = preview.registerBytes(bytes, contentType, "response.bin");
+            return {
+              content: [{ type: "text", text: "ok" }],
+              structuredContent: {
+                ok: true,
+                value: {
+                  status: value.status,
+                  headers: value.headers,
+                  previewUrl
+                }
+              }
+            };
+          }
+        }
         if (method === "fileRead" && typeof value?.base64 === "string") {
           const bytes = Buffer.from(value.base64, "base64");
           if (bytes.length > BINARY_PREVIEW_THRESHOLD) {
@@ -3227,8 +3448,8 @@ ${JSON.stringify(res, null, 2)}` }],
           const bytes = Buffer.from(value.base64, "base64");
           if (bytes.length > BINARY_PREVIEW_THRESHOLD) {
             const preview = await ensurePreview();
-            const imagePath = rpcArgs[0]?.image?.path || rpcArgs[0]?.image?.name || "image.png";
-            const mime = rpcArgs[0]?.image?.type || mimeForPath(imagePath);
+            const imagePath = effectiveArgs[0]?.image?.path || effectiveArgs[0]?.image?.name || "image.png";
+            const mime = effectiveArgs[0]?.image?.type || mimeForPath(imagePath);
             const previewUrl = preview.registerBytes(bytes, mime, path4.basename(imagePath));
             return {
               content: [{ type: "text", text: "ok" }],
@@ -3241,8 +3462,8 @@ ${JSON.stringify(res, null, 2)}` }],
         }
         if (method === "exportFile" && typeof value === "string") {
           let previewUrl;
-          if (typeof rpcArgs[0]?.base64 === "string") {
-            const bytes = Buffer.from(rpcArgs[0].base64, "base64");
+          if (typeof effectiveArgs[0]?.base64 === "string") {
+            const bytes = Buffer.from(effectiveArgs[0].base64, "base64");
             const preview = await ensurePreview();
             previewUrl = preview.registerBytes(bytes, mimeForPath(value), path4.basename(value));
           }
@@ -3320,7 +3541,7 @@ ${JSON.stringify(res, null, 2)}` }],
             {
               uri: APP_URI,
               mimeType: "text/html;profile=mcp-app",
-              text: readAppHtml(),
+              text: readAppHtml(preview),
               _meta: buildResourceMeta(preview.origin)
             }
           ]
