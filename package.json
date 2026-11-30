@@ -1,0 +1,43 @@
+{
+  "name": "qiaomu-cover-design-agy",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Qiaomu Cover Design plugin for Antigravity (MCP App + MCP Server + Skills)",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --import tsx --test tests/*.test.mjs tests/original/*.test.ts",
+    "check": "npm run build && npm test && node scripts/verify-plugin.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "dompurify": "3.4.17",
+    "esbuild": "0.28.1",
+    "fabric": "7.4.0",
+    "jsdom": "^29.1.1",
+    "lucide": "^1.47.0",
+    "lucide-react": "1.47.0",
+    "perfect-freehand": "1.2.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "tsx": "4.20.6",
+    "turndown": "7.2.2",
+    "turndown-plugin-gfm": "1.0.2",
+    "yaml": "2.9.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/joeseesun/qiaomu-cover-design-agy.git"
+  },
+  "keywords": [
+    "antigravity",
+    "antigravity-plugin",
+    "mcp-app",
+    "qiaomu",
+    "cover-design"
+  ]
+}
